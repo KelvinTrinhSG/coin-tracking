@@ -3,32 +3,43 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coin Tracking – 4h + EMA20/EMA200</title>
+<title>Tracking đầu tư – 4h + EMA20/EMA200</title>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
-  :root { --bg:#ffffff; --fg:#131722; --muted:#6a6d78; --line:#e0e3eb; --up:#089981; --down:#f23645; --ema20:#f23645; --ema200:#2962ff; }
+  :root { --fg:#131722; --muted:#6a6d78; --line:#e0e3eb; --up:#089981; --down:#f23645; --accent:#2962ff; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background:#f5f6f8; color:var(--fg); }
-  header { padding:16px 20px 8px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; justify-content:space-between; }
+  header { padding:14px 20px 12px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; justify-content:space-between; }
   h1 { font-size:20px; margin:0; }
   .meta { color:var(--muted); font-size:13px; }
   .controls { display:flex; gap:8px; align-items:center; font-size:13px; }
   .controls button, .controls select { font:inherit; padding:4px 10px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
+  .tabs { position:sticky; top:0; z-index:10; display:flex; gap:4px; padding:0 20px; background:#fff; border-bottom:1px solid var(--line); }
+  .tab { font:inherit; font-size:15px; font-weight:600; padding:12px 20px; border:none; border-bottom:3px solid transparent;
+         background:none; color:var(--muted); cursor:pointer; }
+  .tab:hover { color:var(--fg); }
+  .tab.active { color:var(--accent); border-bottom-color:var(--accent); }
   .up { color:var(--up); } .down { color:var(--down); }
   .tag { padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; }
   .tag.up { background:#e6f6f3; } .tag.down { background:#fdecee; }
   .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap:12px; padding:0 20px 20px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 10px 4px; scroll-margin-top:10px; }
+  .grid[hidden] { display:none; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 10px 4px; }
   .card .title { font-size:13px; line-height:1.6; }
   .card .title b { font-size:15px; }
   .chart { height:340px; }
-  .err { color:var(--down); padding:20px; }
+  #grid-vn .chart { height:420px; }
 </style>
 </head>
 <body>
+<nav class="tabs">
+  <button class="tab" data-tab="crypto">Crypto</button>
+  <button class="tab" data-tab="vn">Cổ phiếu VN</button>
+</nav>
+
 <header>
   <div>
-    <h1>Coin Tracking — nến 4h, EMA20 (đỏ) / EMA200 (xanh)</h1>
+    <h1>Tracking đầu tư — EMA20 (đỏ) / EMA200 (xanh)</h1>
     <div class="meta" id="status">Đang tải dữ liệu…</div>
   </div>
   <div class="controls">
@@ -42,18 +53,11 @@
   </div>
 </header>
 
-<div class="grid" id="grid"></div>
+<div class="grid" id="grid-crypto"></div>
+<div class="grid" id="grid-vn" hidden></div>
 
 <script>
-const COINS = ["BTC","ETH","BNB","XRP","SOL","DOGE","XMR","LINK","ADA","XLM","NEAR","LTC","AVAX","SUI","HBAR"];
-// XMR không còn trên Binance -> lấy từ Kraken
-const KRAKEN = { XMR: "XMRUSD" };
-const TF_MS = { "1h": 3600e3, "4h": 4*3600e3, "1d": 86400e3 };
-const TF_KRAKEN = { "1h": 60, "4h": 240, "1d": 1440 };
-const BARS = 1500;
-
-const charts = {};
-
+// ===================== Chung =====================
 function ema(data, period) {
   const out = []; const k = 2 / (period + 1); let prev = null, sum = 0;
   data.forEach((c, i) => {
@@ -64,6 +68,52 @@ function ema(data, period) {
   });
   return out;
 }
+function pct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
+function cls(v) { return v >= 0 ? "up" : "down"; }
+
+function makeCard(gridId, id, label, priceFormat) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = `<div class="title" id="t-${id}"><b>${label}</b> …</div><div class="chart" id="ch-${id}"></div>`;
+  document.getElementById(gridId).appendChild(card);
+  const chart = LightweightCharts.createChart(document.getElementById("ch-" + id), {
+    autoSize: true,
+    layout: { background: { color: "#fff" }, textColor: "#131722", fontSize: 11 },
+    grid: { vertLines: { color: "#f0f3fa" }, horzLines: { color: "#f0f3fa" } },
+    rightPriceScale: { borderColor: "#e0e3eb" },
+    timeScale: { borderColor: "#e0e3eb", timeVisible: true, rightOffset: 12 },
+    crosshair: { mode: 0 },
+  });
+  const candles = chart.addCandlestickSeries({
+    upColor: "#089981", downColor: "#f23645", borderVisible: false,
+    wickUpColor: "#089981", wickDownColor: "#f23645", priceFormat,
+  });
+  const line = color => chart.addLineSeries({ color, lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false });
+  return { chart, candles, e20: line("#f23645"), e200: line("#2962ff") };
+}
+
+// vẽ nến + EMA, hiển thị `show` nến gần nhất và chừa khoảng trống bên phải
+function draw(c, data, show) {
+  const e20 = ema(data, 20), e200 = ema(data, 200);
+  c.candles.setData(data); c.e20.setData(e20); c.e200.setData(e200);
+  show = Math.min(data.length, show || data.length);
+  const pad = Math.max(10, Math.round(show * 0.03));
+  c.chart.timeScale().setVisibleLogicalRange({ from: data.length - show, to: data.length - 1 + pad });
+  return { v20: e20.length ? e20.at(-1).value : NaN, v200: e200.length ? e200.at(-1).value : NaN };
+}
+
+function trendTag(v20, v200) {
+  if (isNaN(v200)) return "";
+  const up = v20 > v200;
+  return `<span class="tag ${up ? 'up' : 'down'}">${up ? "EMA20 > EMA200" : "EMA20 < EMA200"}</span>`;
+}
+
+// ===================== Tab Crypto =====================
+const COINS = ["BTC","ETH","BNB","XRP","SOL","DOGE","XMR","LINK","ADA","XLM","NEAR","LTC","AVAX","SUI","HBAR"];
+const KRAKEN = { XMR: "XMRUSD" };          // XMR không còn trên Binance -> lấy từ Kraken
+const TF_MS = { "1h": 3600e3, "4h": 4*3600e3, "1d": 86400e3 };
+const TF_KRAKEN = { "1h": 60, "4h": 240, "1d": 1440 };
+const BARS = 1500;
 
 async function getBinance(sym, tf) {
   let end = Date.now(), all = [];
@@ -88,82 +138,138 @@ async function getKraken(pair, tf) {
   return j.result[key].map(k => ({ time: k[0], open:+k[1], high:+k[2], low:+k[3], close:+k[4] }));
 }
 
-function fmt(v) {
+function fmtCoin(v) {
   if (v >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 0 });
   if (v >= 1) return v.toLocaleString("en-US", { maximumFractionDigits: 3 });
   return v.toPrecision(4);
 }
-function pct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
-function cls(v) { return v >= 0 ? "up" : "down"; }
 
-function makeCard(sym) {
-  const card = document.createElement("div");
-  card.className = "card"; card.id = "c-" + sym;
-  card.innerHTML = `<div class="title" id="t-${sym}"><b>${sym}/USD</b> …</div><div class="chart" id="ch-${sym}"></div>`;
-  document.getElementById("grid").appendChild(card);
-  const el = document.getElementById("ch-" + sym);
-  const chart = LightweightCharts.createChart(el, {
-    autoSize: true,
-    layout: { background: { color: "#fff" }, textColor: "#131722", fontSize: 11 },
-    grid: { vertLines: { color: "#f0f3fa" }, horzLines: { color: "#f0f3fa" } },
-    rightPriceScale: { borderColor: "#e0e3eb" },
-    timeScale: { borderColor: "#e0e3eb", timeVisible: true, rightOffset: 12 },
-    crosshair: { mode: 0 },
-  });
-  const candles = chart.addCandlestickSeries({
-    upColor: "#089981", downColor: "#f23645", borderVisible: false,
-    wickUpColor: "#089981", wickDownColor: "#f23645",
-    priceFormat: { type: "custom", formatter: fmt, minMove: 1e-8 },
-  });
-  const e20 = chart.addLineSeries({ color: "#f23645", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
-  const e200 = chart.addLineSeries({ color: "#2962ff", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
-  charts[sym] = { chart, candles, e20, e200 };
-}
-
-async function loadCoin(sym, tf) {
+async function loadCoin(c, sym, tf) {
   const data = KRAKEN[sym] ? await getKraken(KRAKEN[sym], tf) : await getBinance(sym, tf);
-  const e20 = ema(data, 20), e200 = ema(data, 200);
-  const c = charts[sym];
-  c.candles.setData(data); c.e20.setData(e20); c.e200.setData(e200);
-  // chừa khoảng trống bên phải (~3% số nến) để nến cuối không sát vách
-  const pad = Math.max(10, Math.round(data.length * 0.03));
-  c.chart.timeScale().setVisibleLogicalRange({ from: 0, to: data.length - 1 + pad });
-
-  const last = data[data.length - 1].close;
-  const bars24 = Math.round(86400e3 / TF_MS[tf]);
-  const prev = data[Math.max(0, data.length - 1 - bars24)].close;
-  const v20 = e20.length ? e20[e20.length-1].value : NaN;
-  const v200 = e200.length ? e200[e200.length-1].value : NaN;
-  const row = {
-    sym, price: last, chg: (last/prev - 1)*100,
-    d20: (last/v20 - 1)*100, d200: (last/v200 - 1)*100,
-    trend: isNaN(v200) ? 0 : (v20 > v200 ? 1 : -1),
-    src: KRAKEN[sym] ? "Kraken" : "Binance",
-  };
-  const trendTxt = row.trend > 0 ? "EMA20 > EMA200" : "EMA20 < EMA200";
+  const { v20, v200 } = draw(c, data);
+  const last = data.at(-1).close;
+  const prev = data[Math.max(0, data.length - 1 - Math.round(86400e3 / TF_MS[tf]))].close;
+  const chg = (last / prev - 1) * 100;
   document.getElementById("t-" + sym).innerHTML =
-    `<b>${sym}/USD</b> · ${tf} · ${row.src} &nbsp; <b>${fmt(last)}</b> <span class="${cls(row.chg)}">${pct(row.chg)}</span>
-     &nbsp; <span style="color:#f23645">EMA20 ${fmt(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${fmt(v200)}</span>
-     &nbsp; <span class="tag ${row.trend>0?'up':'down'}">${trendTxt}</span>`;
-  return row;
+    `<b>${sym}/USD</b> · ${tf} · ${KRAKEN[sym] ? "Kraken" : "Binance"} &nbsp; <b>${fmtCoin(last)}</b> <span class="${cls(chg)}">${pct(chg)}</span>
+     &nbsp; <span style="color:#f23645">EMA20 ${fmtCoin(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${fmtCoin(v200)}</span>
+     &nbsp; ${trendTag(v20, v200)}`;
 }
 
-async function loadAll() {
-  const tf = document.getElementById("tf").value;
+// ===================== Tab Cổ phiếu VN =====================
+const STOCKS = [
+  { sym: "VNINDEX", unit: "điểm" },
+  { sym: "PLX", unit: "nghìn đ" },
+];
+const VN_OFFSET = 7 * 3600;               // hiển thị giờ Việt Nam (UTC+7)
+const VN_DAYS = { "1h": 400, "4h": 400, "1d": 2000 };
+
+// Dữ liệu từ VNDirect; thời gian dời sang giờ VN để trục thời gian hiển thị đúng
+async function getVnd(sym, tf) {
+  const to = Math.floor(Date.now() / 1000);
+  const from = to - VN_DAYS[tf] * 86400;
+  const r = await fetch(`https://dchart-api.vndirect.com.vn/dchart/history?resolution=${tf === "1d" ? "D" : "60"}&symbol=${sym}&from=${from}&to=${to}`);
+  if (!r.ok) throw new Error(`VNDirect ${r.status}`);
+  const j = await r.json();
+  if (j.s !== "ok" || !j.t || !j.t.length) throw new Error("Không có dữ liệu");
+  let bars = j.t.map((t, i) => ({ time: t + VN_OFFSET, open: +j.o[i], high: +j.h[i], low: +j.l[i], close: +j.c[i] }));
+  if (tf === "1d") return bars.map(b => ({ ...b, time: b.time - (b.time % 86400) }));
+  // dữ liệu 1h cũ của VNDirect bị thưa (vài nến/tháng) -> bỏ phần trước khoảng trống lớn cuối cùng
+  let start = 0;
+  for (let i = 1; i < bars.length; i++) if (bars[i].time - bars[i-1].time > 10 * 86400) start = i;
+  bars = bars.slice(start);
+  return tf === "4h" ? toSessions(bars) : bars;
+}
+
+// Gộp nến 1h thành 2 nến/ngày: phiên sáng (9:00–11:30) và phiên chiều (13:00–15:00)
+function toSessions(bars) {
+  const out = [];
+  for (const b of bars) {
+    const day = b.time - (b.time % 86400);
+    const key = day + ((b.time % 86400) < 12 * 3600 ? 9 : 13) * 3600;
+    const last = out.at(-1);
+    if (last && last.time === key) {
+      last.high = Math.max(last.high, b.high); last.low = Math.min(last.low, b.low); last.close = b.close;
+    } else out.push({ time: key, open: b.open, high: b.high, low: b.low, close: b.close });
+  }
+  return out;
+}
+
+function fmtVn(v) { return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+async function loadStock(c, { sym, unit }, tf) {
+  const data = await getVnd(sym, tf);
+  const { v20, v200 } = draw(c, data, 170 * { "1h": 6, "4h": 2, "1d": 1 }[tf]);   // ~8 tháng gần nhất
+  // so với giá đóng cửa phiên trước
+  const last = data.at(-1);
+  const lastDay = last.time - (last.time % 86400);
+  const prevBar = [...data].reverse().find(b => b.time < lastDay) || data[0];
+  const chg = (last.close / prevBar.close - 1) * 100;
+  const date = new Date(last.time * 1000).toISOString().slice(0, 10).split("-").reverse().join("/");
+  document.getElementById("t-" + sym).innerHTML =
+    `<b>${sym}</b> · ${tf} · VNDirect &nbsp; <b>${fmtVn(last.close)}</b> ${unit} <span class="${cls(chg)}">${pct(chg)}</span>
+     <span style="color:#6a6d78">(phiên ${date})</span>
+     &nbsp; <span style="color:#f23645">EMA20 ${fmtVn(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${isNaN(v200) ? "–" : fmtVn(v200)}</span>
+     &nbsp; ${trendTag(v20, v200)}`;
+}
+
+// ===================== Tab & tải dữ liệu =====================
+const TABS = {
+  crypto: {
+    grid: "grid-crypto", items: COINS, label: s => s + "/USD", id: s => s,
+    priceFormat: { type: "custom", formatter: fmtCoin, minMove: 1e-8 },
+    load: loadCoin, source: "Binance (USDT), Kraken (XMR)",
+  },
+  vn: {
+    grid: "grid-vn", items: STOCKS, label: s => s.sym, id: s => s.sym,
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    load: loadStock, source: "VNDirect · nến 4h = phiên sáng / phiên chiều",
+  },
+};
+let active = location.hash === "#vn" ? "vn" : "crypto";
+
+function ensureCards(name) {
+  const t = TABS[name];
+  if (t.charts) return;
+  t.charts = {};
+  t.items.forEach(it => t.charts[t.id(it)] = makeCard(t.grid, t.id(it), t.label(it), t.priceFormat));
+}
+
+async function loadTab(name) {
+  const t = TABS[name], tf = document.getElementById("tf").value;
+  ensureCards(name);
+  t.tf = tf;
   document.getElementById("status").textContent = "Đang tải dữ liệu…";
-  await Promise.all(COINS.map(s => loadCoin(s, tf).catch(e => {
-    document.getElementById("t-" + s).innerHTML = `<b>${s}/USD</b> <span class="down">Lỗi: ${e.message}</span>`;
+  await Promise.all(t.items.map(it => t.load(t.charts[t.id(it)], it, tf).catch(e => {
+    document.getElementById("t-" + t.id(it)).innerHTML = `<b>${t.label(it)}</b> <span class="down">Lỗi: ${e.message}</span>`;
   })));
-  document.getElementById("status").textContent =
-    "Cập nhật lúc " + new Date().toLocaleString("vi-VN") + " · tự làm mới mỗi 5 phút · nguồn: Binance (USDT), Kraken (XMR)";
+  t.loadedAt = new Date();
+  if (name === active) showStatus();
 }
 
-document.getElementById("reload").onclick = loadAll;
-document.getElementById("tf").onchange = loadAll;
+function showStatus() {
+  const t = TABS[active];
+  if (!t.loadedAt) return;
+  document.getElementById("status").textContent =
+    "Cập nhật lúc " + t.loadedAt.toLocaleString("vi-VN") + " · tự làm mới mỗi 5 phút · nguồn: " + t.source;
+}
 
-COINS.forEach(makeCard);
-loadAll();
-setInterval(loadAll, 5 * 60e3);
+function switchTab(name) {
+  active = name;
+  history.replaceState(null, "", name === "vn" ? "#vn" : location.pathname);
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  Object.entries(TABS).forEach(([k, t]) => document.getElementById(t.grid).hidden = k !== name);
+  const t = TABS[name];
+  // chỉ tải khi chưa có dữ liệu hoặc khung thời gian đã đổi
+  if (!t.loadedAt || t.tf !== document.getElementById("tf").value) loadTab(name);
+  else showStatus();
+}
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+document.getElementById("reload").onclick = () => loadTab(active);
+document.getElementById("tf").onchange = () => loadTab(active);
+switchTab(active);
+setInterval(() => loadTab(active), 5 * 60e3);
 </script>
 </body>
 </html>
