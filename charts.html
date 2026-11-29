@@ -29,11 +29,14 @@
   .card .title b { font-size:15px; }
   .chart { height:340px; }
   #grid-vn .chart { height:420px; }
+  #grid-gold { grid-template-columns: 1fr; }
+  #grid-gold .chart { height:520px; }
 </style>
 </head>
 <body>
 <nav class="tabs">
   <button class="tab" data-tab="crypto">Crypto</button>
+  <button class="tab" data-tab="gold">Gold</button>
   <button class="tab" data-tab="vn">Cổ phiếu VN</button>
 </nav>
 
@@ -54,6 +57,7 @@
 </header>
 
 <div class="grid" id="grid-crypto"></div>
+<div class="grid" id="grid-gold" hidden></div>
 <div class="grid" id="grid-vn" hidden></div>
 
 <script>
@@ -115,11 +119,13 @@ const TF_MS = { "1h": 3600e3, "4h": 4*3600e3, "1d": 86400e3 };
 const TF_KRAKEN = { "1h": 60, "4h": 240, "1d": 1440 };
 const BARS = 1500;
 
-async function getBinance(sym, tf) {
+// futures = true: lấy từ Binance Futures (dùng cho vàng XAUUSDT)
+async function getBinance(sym, tf, futures = false) {
+  const url = futures ? "https://fapi.binance.com/fapi/v1/klines" : "https://api.binance.com/api/v3/klines";
   let end = Date.now(), all = [];
   while (all.length < BARS) {
     const lim = Math.min(1000, BARS - all.length);
-    const r = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}USDT&interval=${tf}&limit=${lim}&endTime=${end}`);
+    const r = await fetch(`${url}?symbol=${sym}USDT&interval=${tf}&limit=${lim}&endTime=${end}`);
     if (!r.ok) throw new Error(`Binance ${r.status}`);
     const k = await r.json();
     if (!k.length) break;
@@ -153,6 +159,23 @@ async function loadCoin(c, sym, tf) {
   document.getElementById("t-" + sym).innerHTML =
     `<b>${sym}/USD</b> · ${tf} · ${KRAKEN[sym] ? "Kraken" : "Binance"} &nbsp; <b>${fmtCoin(last)}</b> <span class="${cls(chg)}">${pct(chg)}</span>
      &nbsp; <span style="color:#f23645">EMA20 ${fmtCoin(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${fmtCoin(v200)}</span>
+     &nbsp; ${trendTag(v20, v200)}`;
+}
+
+// ===================== Tab Gold =====================
+// XAUUSDT perpetual trên Binance Futures: bám sát giá vàng XAUUSD, giao dịch 24/7
+const GOLD = ["XAU"];
+
+async function loadGold(c, sym, tf) {
+  const data = await getBinance(sym, tf, true);
+  const { v20, v200 } = draw(c, data);
+  const last = data.at(-1).close;
+  const prev = data[Math.max(0, data.length - 1 - Math.round(86400e3 / TF_MS[tf]))].close;
+  const chg = (last / prev - 1) * 100;
+  const f = v => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  document.getElementById("t-" + sym).innerHTML =
+    `<b>XAU/USD</b> · ${tf} · Binance Futures &nbsp; <b>${f(last)}</b> USD/oz <span class="${cls(chg)}">${pct(chg)}</span>
+     &nbsp; <span style="color:#f23645">EMA20 ${f(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${f(v200)}</span>
      &nbsp; ${trendTag(v20, v200)}`;
 }
 
@@ -220,13 +243,18 @@ const TABS = {
     priceFormat: { type: "custom", formatter: fmtCoin, minMove: 1e-8 },
     load: loadCoin, source: "Binance (USDT), Kraken (XMR)",
   },
+  gold: {
+    grid: "grid-gold", items: GOLD, label: () => "XAU/USD", id: s => s,
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    load: loadGold, source: "Binance Futures (XAUUSDT, giao dịch 24/7)",
+  },
   vn: {
     grid: "grid-vn", items: STOCKS, label: s => s.sym, id: s => s.sym,
     priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     load: loadStock, source: "VNDirect · nến 4h = phiên sáng / phiên chiều",
   },
 };
-let active = location.hash === "#vn" ? "vn" : "crypto";
+let active = TABS[location.hash.slice(1)] ? location.hash.slice(1) : "crypto";
 
 function ensureCards(name) {
   const t = TABS[name];
@@ -256,7 +284,7 @@ function showStatus() {
 
 function switchTab(name) {
   active = name;
-  history.replaceState(null, "", name === "vn" ? "#vn" : location.pathname);
+  history.replaceState(null, "", name === "crypto" ? location.pathname : "#" + name);
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   Object.entries(TABS).forEach(([k, t]) => document.getElementById(t.grid).hidden = k !== name);
   const t = TABS[name];
