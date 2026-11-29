@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coin Tracking – 4h + EMA20/EMA200</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root { --bg:#ffffff; --fg:#131722; --muted:#6a6d78; --line:#e0e3eb; --up:#089981; --down:#f23645; --ema20:#f23645; --ema200:#2962ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background:#f5f6f8; color:var(--fg); }
+  header { padding:16px 20px 8px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; justify-content:space-between; }
+  h1 { font-size:20px; margin:0; }
+  .meta { color:var(--muted); font-size:13px; }
+  .controls { display:flex; gap:8px; align-items:center; font-size:13px; }
+  .controls button, .controls select { font:inherit; padding:4px 10px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .tag { padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .tag.up { background:#e6f6f3; } .tag.down { background:#fdecee; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap:12px; padding:0 20px 20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 10px 4px; scroll-margin-top:10px; }
+  .card .title { font-size:13px; line-height:1.6; }
+  .card .title b { font-size:15px; }
+  .chart { height:340px; }
+  .err { color:var(--down); padding:20px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Coin Tracking — nến 4h, EMA20 (đỏ) / EMA200 (xanh)</h1>
+    <div class="meta" id="status">Đang tải dữ liệu…</div>
+  </div>
+  <div class="controls">
+    Khung:
+    <select id="tf">
+      <option value="1h">1h</option>
+      <option value="4h" selected>4h</option>
+      <option value="1d">1D</option>
+    </select>
+    <button id="reload">Tải lại</button>
+  </div>
+</header>
+
+<div class="grid" id="grid"></div>
+
+<script>
+const COINS = ["BTC","ETH","BNB","XRP","SOL","DOGE","XMR","LINK","ADA","XLM","NEAR","LTC","AVAX","SUI","HBAR"];
+// XMR không còn trên Binance -> lấy từ Kraken
+const KRAKEN = { XMR: "XMRUSD" };
+const TF_MS = { "1h": 3600e3, "4h": 4*3600e3, "1d": 86400e3 };
+const TF_KRAKEN = { "1h": 60, "4h": 240, "1d": 1440 };
+const BARS = 1500;
+
+const charts = {};
+
+function ema(data, period) {
+  const out = []; const k = 2 / (period + 1); let prev = null, sum = 0;
+  data.forEach((c, i) => {
+    if (i < period - 1) { sum += c.close; return; }
+    if (prev === null) { sum += c.close; prev = sum / period; }
+    else prev = c.close * k + prev * (1 - k);
+    out.push({ time: c.time, value: prev });
+  });
+  return out;
+}
+
+async function getBinance(sym, tf) {
+  let end = Date.now(), all = [];
+  while (all.length < BARS) {
+    const lim = Math.min(1000, BARS - all.length);
+    const r = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}USDT&interval=${tf}&limit=${lim}&endTime=${end}`);
+    if (!r.ok) throw new Error(`Binance ${r.status}`);
+    const k = await r.json();
+    if (!k.length) break;
+    all = k.concat(all);
+    end = k[0][0] - 1;
+    if (k.length < lim) break;
+  }
+  return all.map(k => ({ time: k[0]/1000, open:+k[1], high:+k[2], low:+k[3], close:+k[4] }));
+}
+
+async function getKraken(pair, tf) {
+  const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${TF_KRAKEN[tf]}`);
+  const j = await r.json();
+  if (j.error && j.error.length) throw new Error("Kraken " + j.error.join(","));
+  const key = Object.keys(j.result).find(k => k !== "last");
+  return j.result[key].map(k => ({ time: k[0], open:+k[1], high:+k[2], low:+k[3], close:+k[4] }));
+}
+
+function fmt(v) {
+  if (v >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  if (v >= 1) return v.toLocaleString("en-US", { maximumFractionDigits: 3 });
+  return v.toPrecision(4);
+}
+function pct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
+function cls(v) { return v >= 0 ? "up" : "down"; }
+
+function makeCard(sym) {
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "c-" + sym;
+  card.innerHTML = `<div class="title" id="t-${sym}"><b>${sym}/USD</b> …</div><div class="chart" id="ch-${sym}"></div>`;
+  document.getElementById("grid").appendChild(card);
+  const el = document.getElementById("ch-" + sym);
+  const chart = LightweightCharts.createChart(el, {
+    autoSize: true,
+    layout: { background: { color: "#fff" }, textColor: "#131722", fontSize: 11 },
+    grid: { vertLines: { color: "#f0f3fa" }, horzLines: { color: "#f0f3fa" } },
+    rightPriceScale: { borderColor: "#e0e3eb" },
+    timeScale: { borderColor: "#e0e3eb", timeVisible: true, rightOffset: 12 },
+    crosshair: { mode: 0 },
+  });
+  const candles = chart.addCandlestickSeries({
+    upColor: "#089981", downColor: "#f23645", borderVisible: false,
+    wickUpColor: "#089981", wickDownColor: "#f23645",
+    priceFormat: { type: "custom", formatter: fmt, minMove: 1e-8 },
+  });
+  const e20 = chart.addLineSeries({ color: "#f23645", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
+  const e200 = chart.addLineSeries({ color: "#2962ff", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
+  charts[sym] = { chart, candles, e20, e200 };
+}
+
+async function loadCoin(sym, tf) {
+  const data = KRAKEN[sym] ? await getKraken(KRAKEN[sym], tf) : await getBinance(sym, tf);
+  const e20 = ema(data, 20), e200 = ema(data, 200);
+  const c = charts[sym];
+  c.candles.setData(data); c.e20.setData(e20); c.e200.setData(e200);
+  // chừa khoảng trống bên phải (~3% số nến) để nến cuối không sát vách
+  const pad = Math.max(10, Math.round(data.length * 0.03));
+  c.chart.timeScale().setVisibleLogicalRange({ from: 0, to: data.length - 1 + pad });
+
+  const last = data[data.length - 1].close;
+  const bars24 = Math.round(86400e3 / TF_MS[tf]);
+  const prev = data[Math.max(0, data.length - 1 - bars24)].close;
+  const v20 = e20.length ? e20[e20.length-1].value : NaN;
+  const v200 = e200.length ? e200[e200.length-1].value : NaN;
+  const row = {
+    sym, price: last, chg: (last/prev - 1)*100,
+    d20: (last/v20 - 1)*100, d200: (last/v200 - 1)*100,
+    trend: isNaN(v200) ? 0 : (v20 > v200 ? 1 : -1),
+    src: KRAKEN[sym] ? "Kraken" : "Binance",
+  };
+  const trendTxt = row.trend > 0 ? "EMA20 > EMA200" : "EMA20 < EMA200";
+  document.getElementById("t-" + sym).innerHTML =
+    `<b>${sym}/USD</b> · ${tf} · ${row.src} &nbsp; <b>${fmt(last)}</b> <span class="${cls(row.chg)}">${pct(row.chg)}</span>
+     &nbsp; <span style="color:#f23645">EMA20 ${fmt(v20)}</span> &nbsp; <span style="color:#2962ff">EMA200 ${fmt(v200)}</span>
+     &nbsp; <span class="tag ${row.trend>0?'up':'down'}">${trendTxt}</span>`;
+  return row;
+}
+
+async function loadAll() {
+  const tf = document.getElementById("tf").value;
+  document.getElementById("status").textContent = "Đang tải dữ liệu…";
+  await Promise.all(COINS.map(s => loadCoin(s, tf).catch(e => {
+    document.getElementById("t-" + s).innerHTML = `<b>${s}/USD</b> <span class="down">Lỗi: ${e.message}</span>`;
+  })));
+  document.getElementById("status").textContent =
+    "Cập nhật lúc " + new Date().toLocaleString("vi-VN") + " · tự làm mới mỗi 5 phút · nguồn: Binance (USDT), Kraken (XMR)";
+}
+
+document.getElementById("reload").onclick = loadAll;
+document.getElementById("tf").onchange = loadAll;
+
+COINS.forEach(makeCard);
+loadAll();
+setInterval(loadAll, 5 * 60e3);
+</script>
+</body>
+</html>
